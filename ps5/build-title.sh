@@ -59,7 +59,7 @@ for f in imgui imgui_draw imgui_tables imgui_widgets; do
 done
 cc "${cflags[@]}" "${cxxflags[@]}" -c "$repo/third_party/imgui/backends/imgui_impl_vulkan.cpp" \
     -o "$work/obj/imgui_impl_vulkan.o"
-for f in gfx image prefs player mpvshader subconv library network osub lang web ui main; do
+for f in gfx image prefs player mpvshader subconv library network osub lang web ui ntfs main; do
     cc "${cflags[@]}" "${cxxflags[@]}" -c "$repo/src/$f.cc" -o "$work/obj/$f.o"
 done
 "$sdk/bin/prospero-ar" rcs "$work/libprobe.a" "$work"/obj/*.o
@@ -190,6 +190,21 @@ cp "$repo/assets/fonts/DejaVuSansMono.ttf" "$repo/assets/fonts/DejaVu-LICENSE.tx
 cp "$repo/assets/fonts/"DMMono-*.ttf "$repo/assets/fonts/DMMono-OFL.txt" "$app/fonts/"
 mkdir -p "$app/assets"
 cp "$repo/assets/vlc-logo.png" "$app/assets/"
+# The NTFS disk reader payload (src/ntfs.cc sends it to the ELF loader on 9021;
+# it serves raw USB disks on 127.0.0.1:9791). Built like Mediathek's mt-disk.elf:
+# with the standalone PS5_PayloadSDK's prospero-clang when present (the helper
+# built with the PS5_Vulkan deps SDK did not answer on the console), else $sdk.
+helper_sdk=${PS5_HELPER_SDK:-$HOME/ps5/ps5-payload-sdk-v050/ps5-payload-sdk}
+if [[ -x $helper_sdk/bin/prospero-clang ]]; then
+    echo "helper: building with $helper_sdk/bin/prospero-clang"
+else
+    echo "helper: $helper_sdk/bin/prospero-clang missing, falling back to $sdk/bin/prospero-clang"
+    helper_sdk=$sdk
+fi
+"$helper_sdk/bin/prospero-clang" -Wall -Werror -O2 -o "$work/vlc-ntfs-disk.elf" \
+    "$repo/helper/vlc-ntfs-disk.c" -lpthread
+mkdir -p "$app/assets/helper"
+cp "$work/vlc-ntfs-disk.elf" "$app/assets/helper/vlc-ntfs-disk.elf"
 # The interface languages (src/lang.cc)
 mkdir -p "$app/assets/lang"
 cp "$repo/assets/lang/"*.txt "$app/assets/lang/"

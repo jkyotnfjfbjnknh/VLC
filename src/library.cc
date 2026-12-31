@@ -32,6 +32,7 @@
 #include "lang.h"
 #include "platform.h"
 #include "player.h"
+#include "ntfs.h"
 
 #define STB_IMAGE_IMPLEMENTATION
 /* PNG for our own pictures; JPEG, BMP, GIF and TGA for photos. */
@@ -143,89 +144,50 @@ bool system_folder(const char *name)
            !strcmp(name, "lost+found") || !strcmp(name, "sce_sys") || !strcmp(name, "sce_module");
 }
 
-void scan_dir(const std::string &dir, int depth)
+void add_file_item(const std::string &path, const std::string &dir, const std::string &name,
+                   int64_t size, int64_t mtime)
 {
-    /* A disc copied as a folder (VIDEO_TS, BDMV): one item, not its files. */
-    bool dvd = has_file(dir + "/VIDEO_TS/VIDEO_TS.IFO") || has_file(dir + "/video_ts/video_ts.ifo");
-    bool bd = has_file(dir + "/BDMV/index.bdmv") || has_file(dir + "/bdmv/index.bdmv");
-    if ((dvd || bd) && depth > 0) {
-        MediaItem m = {};
-        m.path = dir;
-        m.name = tidy_name(dir.substr(dir.rfind('/') + 1) + ".x");
-        m.ext = dvd ? "DVD" : "BLU-RAY";
-        m.folder = dir.substr(0, dir.rfind('/'));
-        m.disc = true;
-        struct stat st;
-        if (stat(dir.c_str(), &st) == 0)
-            m.mtime = st.st_mtime;
-        items.push_back(m);
+    const char *dot = strrchr(name.c_str(), '.');
+    if (!dot)
+        dot = name.c_str() + name.size(); /* no extension: "" */
+    if (!strcasecmp(dot, ".part"))
+        return; /* a file still arriving from the phone page */
+    if (*dot && has_ext(dot + 1, playlist_exts)) {
+        playlists.push_back({ path, tidy_name(name), dir });
         return;
     }
-    DIR *d = opendir(dir.c_str());
-    if (!d)
-        return;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (e->d_name[0] == '.')
-            continue;
-        std::string path = dir + "/" + e->d_name;
-        struct stat st;
-        if (stat(path.c_str(), &st) != 0) {
-            skipped["(can't read)"]++;
-            continue;
-        }
-        if (S_ISDIR(st.st_mode)) {
-            if (system_folder(e->d_name))
-                continue;
-            if (depth < 4)
-                scan_dir(path, depth + 1);
-            else
-                skipped["(folder too deep)"]++;
-            continue;
-        }
-        const char *dot = strrchr(e->d_name, '.');
-        if (!dot)
-            dot = e->d_name + strlen(e->d_name); /* no extension: "" */
-        if (!strcasecmp(dot, ".part"))
-            continue; /* a file still arriving from the phone page */
-        if (*dot && has_ext(dot + 1, playlist_exts)) {
-            playlists.push_back({ path, tidy_name(e->d_name), dir });
-            continue;
-        }
-        const char *x = *dot ? dot + 1 : dot;
-        bool video = has_ext(x, video_exts), audio = has_ext(x, audio_exts);
-        bool image = has_ext(x, image_exts), text = has_ext(x, text_exts);
-        bool archive = has_ext(x, archive_exts), iso = !strcasecmp(x, "iso") || !strcasecmp(x, "img"); /* a DVD image named .img */
-        if (image) {
-            /* an album's cover file isn't a photo of its own */
-            std::string base = std::string(e->d_name, dot - e->d_name);
-            for (char &c : base)
-                c = (char)tolower((unsigned char)c);
-            if (base == "cover" || base == "folder" || base == "front" || base.compare(0, 8, "albumart") == 0)
-                continue;
-        }
-        /* Everything else shows in Browse too: what VLC can't play says so. */
-        bool other = !video && !audio && !image && !text && !archive && !iso;
-        archives_found += archive;
-        others_found += other;
-        MediaItem m = {};
-        m.path = path;
-        m.name = *dot ? tidy_name(e->d_name) : tidy_name(std::string(e->d_name) + ".x");
-        m.ext = x;
-        for (char &c : m.ext)
-            c = (char)toupper((unsigned char)c);
-        m.folder = dir;
-        m.audio = audio;
-        m.image = image;
-        m.text = text;
-        m.archive = archive;
-        m.other = other;
-        m.disc = iso;
-        m.size = st.st_size;
-        m.mtime = st.st_mtime;
-        items.push_back(m);
+    const char *x = *dot ? dot + 1 : dot;
+    bool video = has_ext(x, video_exts), audio = has_ext(x, audio_exts);
+    bool image = has_ext(x, image_exts), text = has_ext(x, text_exts);
+    bool archive = has_ext(x, archive_exts), iso = !strcasecmp(x, "iso") || !strcasecmp(x, "img");
+    if (image) {
+        /* an album's cover file isn't a photo of its own */
+        std::string base(name.c_str(), dot - name.c_str());
+        for (char &c : base)
+            c = (char)tolower((unsigned char)c);
+        if (base == "cover" || base == "folder" || base == "front" || base.compare(0, 8, "albumart") == 0)
+            return;
     }
-    closedir(d);
+    /* Everything else shows in Browse too: what VLC can't play says so. */
+    bool other = !video && !audio && !image && !text && !archive && !iso;
+    archives_found += archive;
+    others_found += other;
+    MediaItem m = {};
+    m.path = path;
+    m.name = *dot ? tidy_name(name) : tidy_name(name + ".x");
+    m.ext = x;
+    for (char &c : m.ext)
+        c = (char)toupper((unsigned char)c);
+    m.folder = dir;
+    m.audio = audio;
+    m.image = image;
+    m.text = text;
+    m.archive = archive;
+    m.other = other;
+    m.disc = iso;
+    m.size = size;
+    m.mtime = mtime;
+    items.push_back(m);
 }
 
 uint64_t fnv(const std::string &s, uint64_t h = 1469598103934665603ULL)
@@ -628,8 +590,11 @@ void look_at(const Job &job)
         done.push_back(std::move(out));
         return;
     }
-    bool net = path.find("://") != std::string::npos;
-    libvlc_media_t *m = net ? libvlc_media_new_location(vlc, path.c_str()) : libvlc_media_new_path(vlc, path.c_str());
+    bool ntfs = ntfs_is_path(path);
+    bool net = !ntfs && path.find("://") != std::string::npos;
+    libvlc_media_t *m = ntfs ? ntfs_media_new(vlc, path)
+                             : net ? libvlc_media_new_location(vlc, path.c_str())
+                                   : libvlc_media_new_path(vlc, path.c_str());
     if (!m)
         return;
     for (const std::string &o : job.options)
@@ -653,9 +618,9 @@ void look_at(const Job &job)
         if (out.title == file)
             out.title.clear();
         std::string cover;
-        if (embedded_cover(path, &cover))
+        if (!ntfs && embedded_cover(path, &cover))
             decode_fit(path, 480, 480, &out, &cover);
-        else if (!(cover = folder_cover(path.substr(0, path.rfind('/')))).empty())
+        else if (!ntfs && !(cover = folder_cover(path.substr(0, path.rfind('/')))).empty())
             decode_fit(cover, 480, 480, &out);
     }
     if (out.length_ms < 0)
@@ -829,7 +794,8 @@ std::string unescape_url(const std::string &s)
 void details_main(std::string path, int64_t size, std::string ext, std::vector<std::string> options)
 {
     MediaDetails d;
-    bool url = path.find("://") != std::string::npos;
+    bool ntfs = ntfs_is_path(path);
+    bool url = !ntfs && path.find("://") != std::string::npos;
     std::string shown = url ? unescape_url(path.substr(0, path.find('?'))) : path;
     d.rows.push_back({ "File", shown.substr(shown.rfind('/') + 1) });
     d.rows.push_back({ "Folder", shown.substr(0, shown.rfind('/')) });
@@ -843,8 +809,9 @@ void details_main(std::string path, int64_t size, std::string ext, std::vector<s
                 c = (char)toupper((unsigned char)c);
         }
     }
-    libvlc_media_t *m = url ? libvlc_media_new_location(player_vlc(), path.c_str())
-                            : libvlc_media_new_path(player_vlc(), path.c_str());
+    libvlc_media_t *m = ntfs ? ntfs_media_new(player_vlc(), path)
+                             : url ? libvlc_media_new_location(player_vlc(), path.c_str())
+                                   : libvlc_media_new_path(player_vlc(), path.c_str());
     if (m) {
         for (const std::string &o : options)
             libvlc_media_add_option(m, o.c_str());
@@ -1064,63 +1031,16 @@ void apply(const Finished &t)
     }
 }
 
-/* The readable roots and the dates of their top two levels: when this changes
- * (a USB drive plugged in or out, files copied in), the library rescans. */
-std::string watch_signature()
-{
-    std::vector<std::string> cands = { media_dir };
-    for (const char *const *r = plat_media_roots(); *r; r++)
-        cands.push_back(*r);
-    std::string sig, drives;
-    for (const std::string &c : cands) {
-        DIR *d = opendir(c.c_str());
-        if (!d) {
-            if (c.compare(0, 5, "/mnt/") == 0)
-                drives += " " + c.substr(5) + "=-";
-            continue;
-        }
-        struct stat st;
-        if (stat(c.c_str(), &st) == 0)
-            sig += c + ":" + std::to_string((long long)st.st_mtime) + ";";
-        struct dirent *e;
-        int entries = 0;
-        while ((e = readdir(d))) {
-            if (e->d_name[0] == '.')
-                continue;
-            entries++;
-            std::string p = c + "/" + e->d_name;
-            if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
-                sig += e->d_name + std::string(":") + std::to_string((long long)st.st_mtime) + ";";
-        }
-        closedir(d);
-        /* A drive with only files at its top shows up too. */
-        sig += c + "#" + std::to_string(entries) + ";";
-        if (c.compare(0, 5, "/mnt/") == 0)
-            drives += " " + c.substr(5) + "=" + std::to_string(entries);
-    }
-    /* What the drive slots look like, whenever that changes ("-": can't open). */
-    static std::string last_drives;
-    if (drives != last_drives) {
-        fprintf(stderr, "library: drives%s\n", drives.c_str());
-        last_drives = drives;
-    }
-    return sig;
-}
-std::string last_signature;
-double next_watch;
-
+/* No library scan (the user's call, 2026-12-31): startup only finds the
+ * roots, Browse lists one folder level at a time (library_list_dir), and no
+ * thumbnail/metadata jobs are queued for files nobody opened. */
 void scan()
 {
     items.clear();
     playlists.clear();
     roots.clear();
-    skipped.clear();
-    archives_found = others_found = 0;
     roots.push_back(media_dir);
-    scan_dir(media_dir, 0);
     for (const char *const *r = plat_media_roots(); *r; r++) {
-        /* A mount point with nothing in it is no drive (the console keeps
-         * empty /mnt/usbN folders). */
         DIR *d = opendir(*r);
         if (!d)
             continue;
@@ -1129,58 +1049,77 @@ void scan()
         while (!has_entries && (e = readdir(d)))
             has_entries = e->d_name[0] != '.';
         closedir(d);
-        /* /data/vlc shows even empty (only reachable with full access): it says
-         * where files can go. */
         if (!has_entries && strcmp(*r, "/data/vlc") != 0)
             continue;
         roots.push_back(*r);
-        scan_dir(*r, 0);
     }
+    ntfs_roots(&roots);
+    {
+        std::lock_guard<std::mutex> l(work_lock);
+        work.clear();
+    }
+    generation++;
+    fprintf(stderr, "library: %zu roots, no scan\n", roots.size());
+}
+
+std::vector<std::string> list_dir(const std::string &dir)
+{
+    items.clear();
+    playlists.clear();
+    skipped.clear();
+    archives_found = others_found = 0;
+    std::vector<std::string> dirs;
+    if (ntfs_is_path(dir)) {
+        std::vector<NtfsItem> files;
+        ntfs_list_dir(dir, &dirs, &files);
+        for (const NtfsItem &f : files)
+            add_file_item(f.path, f.folder, f.name, f.size, f.mtime);
+    } else if (DIR *d = opendir(dir.c_str())) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.')
+                continue;
+            std::string path = dir + "/" + e->d_name;
+            struct stat st;
+            if (stat(path.c_str(), &st) != 0)
+                continue;
+            if (S_ISDIR(st.st_mode)) {
+                if (system_folder(e->d_name))
+                    continue;
+                bool dvd = has_file(path + "/VIDEO_TS/VIDEO_TS.IFO") ||
+                           has_file(path + "/video_ts/video_ts.ifo");
+                bool bd = has_file(path + "/BDMV/index.bdmv") ||
+                          has_file(path + "/bdmv/index.bdmv");
+                if (dvd || bd) {
+                    MediaItem m = {};
+                    m.path = path;
+                    m.name = tidy_name(std::string(e->d_name) + ".x");
+                    m.ext = dvd ? "DVD" : "BLU-RAY";
+                    m.folder = dir;
+                    m.disc = true;
+                    m.mtime = st.st_mtime;
+                    items.push_back(m);
+                } else {
+                    dirs.push_back(e->d_name);
+                }
+            } else {
+                add_file_item(path, dir, e->d_name, st.st_size, st.st_mtime);
+            }
+        }
+        closedir(d);
+    }
+    std::sort(dirs.begin(), dirs.end(),
+              [](const std::string &a, const std::string &b) {
+                  return strcasecmp(a.c_str(), b.c_str()) < 0;
+              });
     std::sort(items.begin(), items.end(), [](const MediaItem &a, const MediaItem &b) {
         return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
     });
     apply_resumes();
     for (MediaItem &m : items)
-        m.favourite = std::find(favourites.begin(), favourites.end(), m.path) != favourites.end();
-    std::vector<Job> todo;
-    for (MediaItem &m : items) {
-        if (m.text || m.archive || m.disc || m.other)
-            continue; /* no picture to make (a disc's menu is its picture) */
-        auto k = known.find(thumb_file(m));
-        if (k != known.end()) {
-            m.thumb = k->second.thumb;
-            m.thumb_aspect = k->second.aspect;
-            if (k->second.length_ms > 0)
-                m.length_ms = k->second.length_ms;
-            if (!k->second.title.empty())
-                m.name = k->second.title;
-            m.artist = k->second.artist;
-            m.album = k->second.album;
-            if (m.thumb || m.audio)
-                continue;
-        }
-        Finished t;
-        if (read_thumb(thumb_file(m), t)) {
-            t.path = m.path;
-            apply(t);
-        } else {
-            todo.push_back({ m.path, thumb_file(m), m.audio, m.image });
-        }
-    }
-    {
-        std::lock_guard<std::mutex> l(work_lock);
-        work = todo;
-    }
-    work_cv.notify_all();
-    generation++;
-    last_signature = watch_signature();
-    fprintf(stderr, "library: %zu files in %zu folders, %zu to look at\n", items.size(),
-            roots.size(), todo.size());
-    std::string passed;
-    for (auto &k : skipped)
-        passed += (passed.empty() ? "" : ", ") + k.first + " " + std::to_string(k.second);
-    fprintf(stderr, "library: %d archives, %d other files; passed over: %s\n", archives_found,
-            others_found, passed.empty() ? "nothing" : passed.c_str());
+        m.favourite =
+            std::find(favourites.begin(), favourites.end(), m.path) != favourites.end();
+    return dirs;
 }
 
 } // namespace
@@ -1230,6 +1169,11 @@ void library_rescan()
     scan();
 }
 
+std::vector<std::string> library_list_dir(const std::string &dir)
+{
+    return list_dir(dir);
+}
+
 std::vector<MediaItem> &library_items()
 {
     return items;
@@ -1253,21 +1197,13 @@ void library_update()
         ready.swap(done);
     }
     for (const Finished &t : ready) {
-        if (t.path.find("://") != std::string::npos)
+        if (!ntfs_is_path(t.path) && t.path.find("://") != std::string::npos)
             playlist_note(t);
         else
             apply(t);
     }
-    /* Every 2 s while nothing plays (a rescan rebuilds the lists a playlist
-     * points into): new drives and new files show up by themselves. */
-    double now = plat_time();
-    if (!busy && now >= next_watch) {
-        next_watch = now + 2.0;
-        if (watch_signature() != last_signature) {
-            fprintf(stderr, "library: drives or folders changed, rescanning\n");
-            scan();
-        }
-    }
+    /* No periodic rescan/watch: roots refresh on library_rescan() only
+     * (Options > Reload drives), folders list on demand in Browse. */
 }
 
 int library_generation()
@@ -1900,6 +1836,8 @@ void forget_under(const std::string &path)
 
 int library_count_files(const std::string &path)
 {
+    if (ntfs_is_path(path))
+        return 1; /* read-only: a file, never a folder to count */
     struct stat st;
     if (stat(path.c_str(), &st) != 0)
         return 0;
@@ -1917,6 +1855,8 @@ int library_count_files(const std::string &path)
 
 bool library_delete(const std::string &path)
 {
+    if (ntfs_is_path(path))
+        return false; /* NTFS drives are read-only */
     for (const std::string &r : roots)
         if (r == path)
             return false; /* the media folder or a drive itself: never */

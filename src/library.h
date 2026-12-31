@@ -45,9 +45,12 @@ struct MediaDetails {
     std::vector<std::pair<std::string, std::string>> rows;
 };
 
-void library_init();          /* scan, read caches, start the thumbnailer */
+void library_init();          /* find roots only (no scan), read caches */
 void library_shutdown();
-void library_rescan();
+void library_rescan();        /* refresh the roots list only */
+/* Browse on demand: fill library_items()/library_playlists() with one folder
+ * level and return its subfolder names. No recursion, no thumbnail jobs. */
+std::vector<std::string> library_list_dir(const std::string &dir);
 /* Bumped by every scan: the lists built from library_items() are stale. */
 int library_generation();
 /* A PNG as a texture for the interface (BGRA; aspect = width / height). */

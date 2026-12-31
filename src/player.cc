@@ -16,6 +16,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include "player.h"
+#include "ntfs.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
@@ -1929,9 +1931,11 @@ static libvlc_state_t state();
 bool player_open(const std::string &path, int64_t start_ms, const std::vector<std::string> &options)
 {
     /* A file, or a network link (http://, https://, udp://, rtp://, ftp://, smb://...). */
-    bool url = path.find("://") != std::string::npos;
-    libvlc_media_t *m = url ? libvlc_media_new_location(vlc, path.c_str())
-                            : libvlc_media_new_path(vlc, path.c_str());
+    bool ntfs = ntfs_is_path(path);
+    bool url = !ntfs && path.find("://") != std::string::npos;
+    libvlc_media_t *m = ntfs ? ntfs_media_new(vlc, path)
+                             : url ? libvlc_media_new_location(vlc, path.c_str())
+                                   : libvlc_media_new_path(vlc, path.c_str());
     if (!m)
         return false;
     /* the same one again (hardware to software, a reconnect): its own
@@ -1988,11 +1992,58 @@ bool read_remote_sub(const std::string &uri, std::string *out)
     return ok;
 }
 
+/* An NTFS subtitle, read off the drive into the cache: libvlc has no
+ * ntfs:// access module, so the picker could browse to a .srt but never
+ * load it. Cached copies are removed when a new film opens. A non-UTF-8
+ * file goes through the same conversion as a share's (GBK and friends). */
+std::vector<std::string> ntfs_sub_copies;
+
+/* A new film: the previous film's cached NTFS subtitles go. (Several side
+ * subtitles of one film coexist; they are only cleared together.) */
+void ntfs_sub_copies_clear()
+{
+    for (const std::string &c : ntfs_sub_copies)
+        unlink(c.c_str());
+    ntfs_sub_copies.clear();
+}
+
+std::string ntfs_sub_ready(const std::string &path, const std::string &hint)
+{
+    std::string bytes;
+    if (!ntfs_read_file(path, &bytes, 8u << 20) || bytes.empty()) {
+        fprintf(stderr, "player: subtitle file %s: can't be read off the NTFS drive\n",
+                path.c_str());
+        return "";
+    }
+    std::string name = path.substr(path.rfind('/') + 1);
+    std::string copy = subconv_bytes(bytes, name, hint);
+    if (copy.empty()) {
+        /* already UTF-8: subconv made no copy, write the cache copy ourselves */
+        std::string dir = std::string(plat_data_dir()) + "/cache";
+        mkdir(dir.c_str(), 0777);
+        dir += "/subtitles";
+        mkdir(dir.c_str(), 0777);
+        copy = dir + "/" + name;
+        FILE *f = fopen(copy.c_str(), "wb");
+        if (!f)
+            return "";
+        fwrite(bytes.data(), 1, bytes.size(), f);
+        fclose(f);
+    }
+    if (std::find(ntfs_sub_copies.begin(), ntfs_sub_copies.end(), copy) ==
+        ntfs_sub_copies.end())
+        ntfs_sub_copies.push_back(copy);
+    fprintf(stderr, "player: subtitle file %s: cached at %s\n", path.c_str(), copy.c_str());
+    return copy;
+}
+
 /* A subtitle file ready for VLC: a local path, or the address of one on a
  * share or a link; one that isn't UTF-8 becomes a converted local copy
  * (the console's VLC has no iconv). "" when a remote one can't be read. */
 std::string sub_ready(const std::string &path, const std::string &hint)
 {
+    if (ntfs_is_path(path))
+        return ntfs_sub_ready(path, hint);
     if (path.find("://") == std::string::npos)
         return subconv_local(path, hint);
     std::string bytes;
@@ -2098,6 +2149,75 @@ std::vector<std::string> local_side_subs(const std::string &path)
         }
     }
     return found;
+}
+
+/* An NTFS video: the same folders, listed through the NTFS reader. */
+std::vector<std::string> ntfs_side_subs(const std::string &path)
+{
+    size_t slash = path.rfind('/');
+    if (slash == std::string::npos)
+        return {};
+    std::string dir = path.substr(0, slash), file = path.substr(slash + 1);
+    std::string base = lowered(file.substr(0, file.rfind('.')));
+    std::vector<std::string> found;
+    static const char *const subdirs[] = { "", "/Subs", "/subs", "/Subtitles", "/subtitles", "/Sub", "/sub" };
+    std::vector<std::string> present;
+    {
+        std::vector<std::string> dirs;
+        std::vector<NtfsItem> files;
+        if (ntfs_list_dir(dir, &dirs, &files))
+            present = dirs;
+    }
+    for (const char *sd : subdirs) {
+        /* Only probe a subtitle subfolder that is actually there: listing a
+         * missing one still walks the path on the drive. */
+        if (*sd && std::find(present.begin(), present.end(), sd + 1) == present.end())
+            continue;
+        std::string d = dir + sd;
+        std::vector<std::string> dirs;
+        std::vector<NtfsItem> files;
+        if (!ntfs_list_dir(d, &dirs, &files))
+            continue;
+        std::vector<std::string> names;
+        for (const NtfsItem &f : files)
+            if (sub_goes_with(base, lowered(f.name)))
+                names.push_back(f.name);
+        for (const std::string &n : sort_side_subs(base, names)) {
+            std::string full = d + "/" + n;
+            if (std::find(found.begin(), found.end(), full) == found.end())
+                found.push_back(full);
+        }
+    }
+    return found;
+}
+
+/* NTFS side subtitles in the background: listing seven folders and reading
+ * the files off the drive blocked the open for seconds (v4). player_tick
+ * adds what it found once the video plays, like a share's. */
+void ntfs_side_subs_find(const std::string &path, int serial)
+{
+    std::string hint = sub_lang_hint();
+    std::thread([=]() {
+        auto t0 = std::chrono::steady_clock::now();
+        std::vector<std::string> uris;
+        for (const std::string &sub : ntfs_side_subs(path)) {
+            std::string r = sub_ready(sub, hint);
+            if (!r.empty())
+                uris.push_back(file_uri(r));
+            fprintf(stderr, "player: subtitle beside the video: %s\n", sub.c_str());
+        }
+        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - t0)
+                      .count();
+        fprintf(stderr, "player: %zu NTFS subtitle file(s) beside %s in %ld ms\n",
+                uris.size(), path.c_str(), ms);
+        std::lock_guard<std::mutex> g(side.lock);
+        if (side.serial != serial)
+            return;
+        side.path = path;
+        side.uris = uris;
+        side.ready = true;
+    }).detach();
 }
 
 bool url_scheme_is(const std::string &url, const char *scheme)
@@ -2272,6 +2392,8 @@ static void player_choice_float(const char *name, float v)
 bool player_open_media(libvlc_media_t *m, const std::string &path, int64_t start_ms,
                        const std::vector<std::string> &options)
 {
+    if (path != current_path)
+        ntfs_sub_copies_clear();
     opened_from_ms = start_ms;
     /* A reopen of the same file (Auto's, Watch again) keeps its login. */
     if (!options.empty() || path != current_path)
@@ -2281,7 +2403,10 @@ bool player_open_media(libvlc_media_t *m, const std::string &path, int64_t start
         side.serial++;
         side.ready = false;
     }
-    bool url = path.find("://") != std::string::npos;
+    /* An NTFS file is a local file fed by callbacks (src/ntfs.cc), not a
+     * network address: no remote subtitle hunt, file caching applies. Its
+     * side subtitles are listed and read through the NTFS reader below. */
+    bool url = !ntfs_is_path(path) && path.find("://") != std::string::npos;
     std::string local = path;
     if (url_scheme_is(path, "file")) {
         char *p = vlc_uri2path(path.c_str());
@@ -2305,7 +2430,12 @@ bool player_open_media(libvlc_media_t *m, const std::string &path, int64_t start
          * VLC dropped 2 pictures a second as late (planet_earth, 2026-10-18).
          * A file reads in at once: it starts no later. */
         libvlc_media_add_option(m, ":file-caching=1000");
-        std::vector<std::string> subs = local_side_subs(local);
+        /* NTFS: in the background (ntfs_side_subs_find), the listing and
+         * reading blocked the open; local folders are instant. */
+        if (ntfs_is_path(local))
+            ntfs_side_subs_find(local, side.serial);
+        std::vector<std::string> subs =
+            ntfs_is_path(local) ? std::vector<std::string>() : local_side_subs(local);
         bool on = player_sub_language() != "off";
         std::string hint = sub_lang_hint();
         for (size_t i = 0; i < subs.size(); i++) {

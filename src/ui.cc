@@ -1263,20 +1263,11 @@ void rebuild_browse()
         browse_entries.push_back({ "Internet radio", "radio:", true, -1, false, NET_ONLINE });
         return;
     }
-    std::vector<std::string> dirs;
-    for (int i = 0; i < (int)items.size(); i++) {
-        const std::string &f = items[i].folder;
-        if (f == browse_dir) {
-            browse_entries.push_back({ items[i].ext.empty() ? items[i].name : items[i].name + "." + items[i].ext,
-                                       items[i].path, false, i, false });
-        } else if (f.compare(0, browse_dir.size() + 1, browse_dir + "/") == 0) {
-            std::string sub = f.substr(browse_dir.size() + 1);
-            sub = sub.substr(0, sub.find('/'));
-            if (std::find(dirs.begin(), dirs.end(), sub) == dirs.end())
-                dirs.push_back(sub);
-        }
-    }
-    std::sort(dirs.begin(), dirs.end());
+    /* On demand, one level: no library scan behind Browse. */
+    std::vector<std::string> dirs = library_list_dir(browse_dir);
+    for (int i = 0; i < (int)items.size(); i++)
+        browse_entries.push_back({ items[i].ext.empty() ? items[i].name : items[i].name + "." + items[i].ext,
+                                   items[i].path, false, i, false });
     std::vector<BrowseEntry> out;
     for (const std::string &d : dirs)
         out.push_back({ d, browse_dir + "/" + d, true, -1, false });

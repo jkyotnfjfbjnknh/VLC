@@ -1,20 +1,29 @@
 diff -ru a/modules/codec/libass.c b/modules/codec/libass.c
 --- a/modules/codec/libass.c	2026-10-08 02:22:36.569188645 +0000
 +++ b/modules/codec/libass.c	2026-10-08 02:22:36.576007246 +0000
-@@ -246,6 +246,12 @@
+@@ -246,6 +246,22 @@
          psz_family = psz_family_droid;
      }
  
 +#elif !defined( HAVE_FONTCONFIG ) && !defined( __APPLE__ ) && !defined( _WIN32 )
-+    /* VLC-PS5 (and its Linux test build): no font service: the subtitle font
-+     * VLC's freetype module uses (freetype-font). */
++    /* VLC-PS5 (and its Linux test build): no font service and no font
++     * provider, so libass can only use this default font: the CJK fallback
++     * next to the freetype subtitle font. It carries Latin too, so a
++     * bilingual .ass naming a family we don't have renders both lines
++     * (the Inter subtitle font alone drew NO GLYPH boxes for Chinese). */
 +    char *psz_font_ps5 = var_InheritString( p_dec, "freetype-font" );
++    static char psz_cjk_ps5[1024];
 +    const char *psz_font = psz_font_ps5;
-+    const char *psz_family = "Arial";
++    const char *psz_slash_ps5 = psz_font_ps5 ? strrchr( psz_font_ps5, '/' ) : NULL;
++    if( psz_slash_ps5 &&
++        snprintf( psz_cjk_ps5, sizeof( psz_cjk_ps5 ), "%.*s/fallback/NotoSansCJK-Regular.ttc",
++                  (int)( psz_slash_ps5 - psz_font_ps5 ), psz_font_ps5 ) > 0 )
++        psz_font = psz_cjk_ps5;
++    const char *psz_family = "Noto Sans CJK SC";
  #elif defined( __APPLE__ )
      const char *psz_font = NULL; /* We don't ship a default font with VLC */
      const char *psz_family = "Helvetica Neue"; /* Use HN if we can't find anything more suitable - Arial is not on all Apple platforms */
-@@ -270,6 +276,9 @@
+@@ -270,6 +286,9 @@
  #else
      ass_set_fonts( p_renderer, psz_font, psz_family, ASS_FONTPROVIDER_AUTODETECT, NULL, 0 );
  #endif

@@ -50,6 +50,10 @@ Optional full access. With Helper.elf, VLC can lift its sandbox. This gives it a
 
 ✅ In the app.
 
+### 🖴 NTFS drives
+
+NTFS USB drives appear in the library like other drives. They are read-only and the UI is unchanged. This needs an ELF loader listening on port 9021 (etaHEN or Payload Manager): the app sends it a small disk-reader payload and reads NTFS itself; without a loader, NTFS drives simply don't appear. External subtitle files (.srt) on NTFS are not supported yet; embedded subtitles play normally. The NTFS reader is ported from [Mediathek](https://github.com/M0S4YSH3LL0/mediathek-ps5), itself based on [EVO Player](https://github.com/sainsaji/EVO-PLAYER-PS5)'s reader and disk-helper protocol (GPL-3.0-or-later).
+
 ### 🎞️ Video
 
 | Feature | Status |

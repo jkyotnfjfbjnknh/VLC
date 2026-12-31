@@ -4,6 +4,10 @@
 # access and stream filters
 filesystem
 access_concat
+# imem: libvlc_media_new_callbacks feeds NTFS files through imem://
+# (libimem_plugin is access/imem-access.c, the callbacks reader;
+#  libaccess_imem_plugin is access/imem.c, the get/release one - not this)
+imem
 cache_read
 cache_block
 prefetch
