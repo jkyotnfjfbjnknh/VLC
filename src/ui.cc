@@ -7874,7 +7874,17 @@ void player_screen()
             modal_focus = 0;
             panel_section = SEC_ALL;
         } else if (hit(PAD_CIRCLE)) {
-            /* ○ always goes back (the controls hide by themselves) */
+            /* ○ twice in quick succession leaves; once only brings the
+             * controls up (every press does) and says so, so a stray press
+             * doesn't end the film. Menus (modal != NONE) keep their own
+             * ○-closes behaviour above this. */
+            static double circle_at = -10;
+            if (now - circle_at > 0.4) {
+                circle_at = now;
+                toast(tr("Press Circle again to leave"), 1.2);
+                return;
+            }
+            circle_at = -10;
             {
                 int cur = current_item();
                 bool music = (cur >= 0 && L()[cur].audio) ||

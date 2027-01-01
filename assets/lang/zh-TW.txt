@@ -549,8 +549,8 @@ Fonts: Selawik, Inter, Noto, DejaVu (OFL). TV lists: iptv-org. Radio: radio-brow
 Sign in to the share = 登入共用資料夾
 %s needs a user name and password. = %s 需要使用者名稱和密碼。
 A Windows PC takes its own account; a NAS, the user you made on it. = Windows 電腦用它自己的帳戶；NAS 用你在上面建立的使用者。
-Track %d = 音軌 %d
-Track = 音軌
+Track %d = 軌道 %d
+Track = 軌道
 Disc menu = 光碟選單
 Pop-up menu = 彈出式選單
 Blu-ray region = 藍光區碼
@@ -620,3 +620,4 @@ Remove from playlist = 從播放清單移除
 Playing a link from %s = 正在播放來自 %s 的連結
 Network share saved: %s = 已儲存網路共用：%s
 autoplay.txt: not a link VLC can play = autoplay.txt：不是 VLC 能播放的連結
+Press Circle again to leave = 再按一次圓圈鍵退出

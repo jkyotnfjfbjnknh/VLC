@@ -6,6 +6,7 @@
  */
 #include "subconv.h"
 
+#include <ctype.h>
 #include <iconv.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -104,6 +105,94 @@ bool convert(const std::string &in, const char *from, std::string *out)
     return ok;
 }
 
+/* ASS subtitles name a font family (微软雅黑, 方正黑体_GBK, ...). On the
+ * console libass has no font provider, so a family we don't ship renders
+ * NO GLYPH boxes / nothing, even though the CJK fallback font is loaded.
+ * Point every style and \fn override at the shipped family instead. */
+bool ass_rewrite_fonts(std::string *text)
+{
+    const char *family = "Noto Sans CJK SC";
+    bool changed = false;
+    int font_field = -1; /* Fontname's index in the styles Format line */
+    size_t pos = 0;
+    while (pos < text->size()) {
+        size_t eol = text->find('\n', pos);
+        if (eol == std::string::npos)
+            eol = text->size();
+        std::string line = text->substr(pos, eol - pos);
+        std::string lower = line;
+        for (char &c : lower)
+            c = (char)tolower((unsigned char)c);
+        if (lower.compare(0, 7, "format:") == 0 && lower.find("fontname") != std::string::npos) {
+            font_field = 0;
+            size_t at = 7;
+            while (true) {
+                size_t comma = lower.find(',', at);
+                std::string field = lower.substr(at, comma == std::string::npos ? comma : comma - at);
+                size_t b = field.find_first_not_of(" \t\r");
+                size_t e = field.find_last_not_of(" \t\r");
+                if (b != std::string::npos && field.substr(b, e - b + 1) == "fontname")
+                    break;
+                if (comma == std::string::npos) {
+                    font_field = -1;
+                    break;
+                }
+                font_field++;
+                at = comma + 1;
+            }
+        } else if (font_field >= 0 && lower.compare(0, 6, "style:") == 0) {
+            size_t at = 6;
+            for (int i = 0; i < font_field; i++) {
+                size_t comma = line.find(',', at);
+                if (comma == std::string::npos) {
+                    at = std::string::npos;
+                    break;
+                }
+                at = comma + 1;
+            }
+            if (at != std::string::npos) {
+                size_t comma = line.find(',', at);
+                size_t end = comma == std::string::npos ? line.size() : comma;
+                if (line.compare(at, end - at, family) != 0) {
+                    line.replace(at, end - at, family);
+                    text->replace(pos, eol - pos, line);
+                    eol = pos + line.size();
+                    changed = true;
+                }
+            }
+        }
+        /* \fn<name> overrides inside dialogue override blocks */
+        size_t scan = pos;
+        while (true) {
+            size_t fn = text->find("\\fn", scan);
+            if (fn == std::string::npos || fn >= eol)
+                break;
+            size_t begin = fn + 3;
+            size_t end = begin;
+            while (end < eol && (*text)[end] != '\\' && (*text)[end] != '}')
+                end++;
+            if (end > begin && text->compare(begin, end - begin, family) != 0) {
+                text->replace(begin, end - begin, family);
+                eol += strlen(family) - (end - begin);
+                changed = true;
+            }
+            scan = begin + strlen(family);
+        }
+        pos = eol + 1;
+    }
+    return changed;
+}
+
+bool is_ass_name(const std::string &name)
+{
+    std::string lower = name;
+    for (char &c : lower)
+        c = (char)tolower((unsigned char)c);
+    return lower.size() > 4 &&
+           (lower.compare(lower.size() - 4, 4, ".ass") == 0 ||
+            lower.compare(lower.size() - 4, 4, ".ssa") == 0);
+}
+
 std::string copy_dir()
 {
     std::string d = std::string(plat_data_dir()) + "/cache";
@@ -146,7 +235,8 @@ std::string subconv_bytes(const std::string &bytes, const std::string &name, con
 {
     std::string from;
     std::string utf8 = subconv_to_utf8(bytes, lang, &from);
-    if (from.empty())
+    bool fonts = is_ass_name(name) && ass_rewrite_fonts(&utf8);
+    if (from.empty() && !fonts)
         return "";
     /* The name kept (VLC shows it, and finds the format by its extension). */
     std::string base = name.substr(name.rfind('/') + 1);
@@ -156,7 +246,9 @@ std::string subconv_bytes(const std::string &bytes, const std::string &name, con
         return "";
     fwrite(utf8.data(), 1, utf8.size(), f);
     fclose(f);
-    fprintf(stderr, "subconv: %s read as %s, UTF-8 copy %s\n", base.c_str(), from.c_str(), path.c_str());
+    fprintf(stderr, "subconv: %s read as %s%s, copy %s\n", base.c_str(),
+            from.empty() ? "UTF-8" : from.c_str(), fonts ? ", ASS fonts -> Noto Sans CJK SC" : "",
+            path.c_str());
     return path;
 }
 
